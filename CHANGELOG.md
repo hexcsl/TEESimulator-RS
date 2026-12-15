@@ -1,5 +1,12 @@
 # AlwaysStrong changelog
 
+## v1.0.9
+
+**Device-ID capability fix.** The bundled engine is now source-built TEESimulator-RS v6.0.1-371, which includes the `canAttestDeviceIds` port from Enginex0: when the real TEE cannot attest device IDs/properties (including a dead TEE), `generateKey` returns `CANNOT_ATTEST_IDS` instead of forging that capability. This removes the over-capability tell that can leave Play Integrity at `MEETS_BASIC_INTEGRITY` even with a valid keybox and fingerprint.
+
+- `build.sh` pins `hexcsl/TEESimulator-RS` release `v6.0.1-371` (`TEESimulator-RS-v6.0.1-371-Release-NoEnhanced.zip`).
+- Still includes the software-key StrongBox op-window fix from v1.0.8.
+
 ## v1.0.8
 
 **Source-built engine.** The attestation engine is no longer a vendored, pre-patched zip. TEESimulator-RS v6.0.1-369 is built by this repository's engine workflow from the source fix on `main`, then consumed as a normal release.
