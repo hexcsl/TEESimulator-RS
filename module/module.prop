@@ -1,7 +1,7 @@
 id=tricky_store
 name=AlwaysStrong
-version=v1.0.10
-versionCode=110
+version=v1.0.11
+versionCode=111
 author=Evokerr, JingMatrix, Enginex0, osm0sis, KOWX712, MashiroSann
 description=Strong Play Integrity in one drop-in module. TEESimulator-RS (source-built from the hexcsl fork, software-key op-window, device-ID capability, StrongBox isolation + RKP metadata fixes) + PlayIntegrityFork, auto-refreshed. Tap Action.
 updateJson=https://raw.githubusercontent.com/hexcsl/TEESimulator-RS/alwaysstrong/update.json

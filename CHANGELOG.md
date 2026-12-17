@@ -1,5 +1,16 @@
 # AlwaysStrong changelog
 
+## v1.0.11
+
+**WebUI: StrongBox switch and keybox diagnostics.** The new engine features are now visible and controllable from the module WebUI, not only logcat/shell:
+
+- **StrongBox switch.** New row "Present StrongBox as broken" toggles `/data/adb/tricky_store/strongbox_force_broken` live (`touch` / `rm -f`); the engine FileObserver applies it without a reboot. State is read from the marker file and persisted by the file itself.
+- **Keybox provisioning info and warnings.** New expandable "Keybox provisioning info" card lists `keybox.xml` and `keybox_strongbox.xml` presence/size, the engine's decoded RKP `provisioningInfo` fields (30-day certificate count, manufacturer, boot/build verdict, build fingerprint, verified boot hash, attested entity), engine policy lines (`StrongBox policy`, `RkpOnly`), and every keybox/StrongBox warning (wrong device identity, high issuance count, NOT_APPROVED, shared StrongBox keybox). Warning count is shown as a badge; the panel has a Refresh button and parses `logcat -d` tail live.
+- **Diagnostic bundle.** `collect_logs.sh` now includes StrongBox policy marker/keybox state, `rkp_only_original.txt`, and the same TEESimulator provisioning/warning log lines.
+- Russian translations added for the new UI strings.
+
+**中文** — WebUI 新增 StrongBox 开关与 keybox 诊断面板；诊断包同时收录 StrongBox 策略与 RKP provisioning 警告日志。
+
 ## v1.0.10
 
 **Attestation hardening from upstream canary-77 + strongbox-keybox.** The bundled engine is now source-built TEESimulator-RS v6.0.1-373, porting the useful pieces we found in JingMatrix/TEESimulator `dev` and `strongbox-keybox` (without touching the broken real TEE RKP):

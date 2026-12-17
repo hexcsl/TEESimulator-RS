@@ -256,6 +256,12 @@ else
     echo "no keybox.xml present"
 fi
 
+sec "StrongBox policy / keybox RKP diagnostics"
+echo "strongbox_force_broken: $([ -e "$CFG/strongbox_force_broken" ] && echo on || echo off)"
+echo "keybox_strongbox.xml: $([ -s "$CFG/keybox_strongbox.xml" ] && echo "$(wc -c < "$CFG/keybox_strongbox.xml" | tr -d ' ') bytes" || echo absent)"
+echo "rkp_only_original.txt: $([ -s "$CFG/rkp_only_original.txt" ] && tr '\n' ';' < "$CFG/rkp_only_original.txt" || echo none)"
+bounded 8 logcat -d -t 6000 2>/dev/null | grep -E 'TEESimulator: (Keybox .* RKP provisioningInfo:|Keybox .* was provisioned for|Keybox .* reports [0-9]+ certificates|Keybox .* RKP provisioningInfo records|StrongBox key uses shared keybox|StrongBox policy:|RkpOnly:)' | tail -n 40
+
 sec "Target list (count + first 15)"
 if [ -s "$CFG/target.txt" ]; then
     echo "apps: $(grep -cvE '^[[:space:]]*$' "$CFG/target.txt")"
