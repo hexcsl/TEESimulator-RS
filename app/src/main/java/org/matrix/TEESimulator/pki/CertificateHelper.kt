@@ -10,6 +10,7 @@ import java.security.cert.Certificate
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
 import org.bouncycastle.openssl.PEMKeyPair
 import org.bouncycastle.openssl.PEMParser
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter
@@ -116,6 +117,13 @@ object CertificateHelper {
                     is PEMKeyPair -> {
                         val keyPair = JcaPEMKeyConverter().getKeyPair(pemObject)
                         OperationResult.Success(keyPair)
+                    }
+                    // PKCS#8 ("-----BEGIN PRIVATE KEY-----") carries only the private key. Some
+                    // keyboxes ship it this way; return a key pair with a null public half so the
+                    // keybox parser can fill it from the entry's own attestation certificate.
+                    is PrivateKeyInfo -> {
+                        val privateKey = JcaPEMKeyConverter().getPrivateKey(pemObject)
+                        OperationResult.Success(KeyPair(null, privateKey))
                     }
                     else ->
                         OperationResult.Error(

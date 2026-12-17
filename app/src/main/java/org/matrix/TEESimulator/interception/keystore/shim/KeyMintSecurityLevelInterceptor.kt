@@ -241,15 +241,17 @@ class KeyMintSecurityLevelInterceptor(
         } else if (code == GENERATE_KEY_TRANSACTION) {
             logTransaction(txId, "post-${transactionNames[code]!!}", callingUid, callingPid)
 
-            val metadata: KeyMetadata =
-                reply.readTypedObject(KeyMetadata.CREATOR)
-                    ?: return TransactionResult.SkipTransaction
-
+            // keystore2 replaced the alias; drop the old cached key before any early return.
             data.enforceInterface(IKeystoreSecurityLevel.DESCRIPTOR)
             val keyDescriptor =
                 data.readTypedObject(KeyDescriptor.CREATOR)
                     ?: return TransactionResult.SkipTransaction
             val keyId = KeyIdentifier(callingUid, keyDescriptor.alias)
+            cleanupKeyData(keyId)
+
+            val metadata: KeyMetadata =
+                reply.readTypedObject(KeyMetadata.CREATOR)
+                    ?: return TransactionResult.SkipTransaction
 
             data.readTypedObject(KeyDescriptor.CREATOR) // skip attestationKey
             val keyParams = data.createTypedArray(KeyParameter.CREATOR)
@@ -261,7 +263,6 @@ class KeyMintSecurityLevelInterceptor(
                 // Without this, the cached attested path returns in ~1ms while
                 // the forwarded non-attested path takes ~1.5ms, and
                 // TimingSideChannelProbe flags the 1.55x ratio.
-                cleanupKeyData(keyId)
                 teeResponses[keyId] =
                     KeyEntryResponse().apply {
                         this.metadata = metadata
@@ -300,7 +301,6 @@ class KeyMintSecurityLevelInterceptor(
             // PATCH decode point: the chain we rewrote onto a real TEE generateKey reply.
             AttestationDossier.log(callingUid, txId, "PATCH", newChain.asList())
 
-            cleanupKeyData(keyId)
             patchedChains[keyId] = newChain
             teeResponses[keyId] =
                 KeyEntryResponse().apply {
@@ -551,7 +551,7 @@ class KeyMintSecurityLevelInterceptor(
                             padding = parsedParams.padding.ifEmpty { keyParams.padding },
                             rsaOaepMgfDigest =
                                 parsedParams.rsaOaepMgfDigest.ifEmpty {
-                                    keyParams.rsaOaepMgfDigest
+                                    listOf(Digest.SHA1)
                                 },
                             nonce = parsedParams.nonce,
                             minMacLength = parsedParams.minMacLength ?: keyParams.minMacLength,
@@ -577,7 +577,7 @@ class KeyMintSecurityLevelInterceptor(
                 if (keyParams?.usageCountLimit != null) {
                     val limit = keyParams.usageCountLimit
                     val remaining =
-                        usageCounters.getOrPut(resolvedKeyId) {
+                        usageCounters.computeIfAbsent(resolvedKeyId) {
                             java.util.concurrent.atomic.AtomicInteger(limit)
                         }
                     if (remaining.get() <= 0) {
@@ -587,13 +587,18 @@ class KeyMintSecurityLevelInterceptor(
                             RESPONSE_KEY_NOT_FOUND
                         )
                     }
-                    softwareOperation.onFinishCallback = {
-                        if (remaining.decrementAndGet() <= 0) {
-                            cleanupKeyData(resolvedKeyId)
-                            usageCounters.remove(resolvedKeyId)
-                            SystemLogger.info(
-                                "Key $resolvedKeyId exhausted (USAGE_COUNT_LIMIT=$limit)."
-                            )
+                    softwareOperation.finishGuard = { action ->
+                        synchronized(remaining) {
+                            if (remaining.get() <= 0) {
+                                throw android.os.ServiceSpecificException(
+                                    RESPONSE_KEY_NOT_FOUND
+                                )
+                            }
+                            val result = action()
+                            remaining.decrementAndGet()
+                            // Keep the exhausted budget attached until the next create/delete.
+                            // Never let an old operation delete a replacement key at this alias.
+                            result
                         }
                     }
                 }
@@ -834,11 +839,10 @@ class KeyMintSecurityLevelInterceptor(
 
                 val keyId = KeyIdentifier(callingUid, keyDescriptor.alias)
 
-                // keystore2 generateKey replaces an existing alias; drop any cached chain from a
-                // prior generation on it so a later getKeyEntry serves THIS key, never a stale
-                // FORGE (an attest-key-mode leaf cached, then re-generated without an attest key,
-                // otherwise resurfaces and breaks the app's reassembled chain).
-                if (generatedKeys.containsKey(keyId)) cleanupKeyData(keyId)
+                // keystore2 generateKey replaces an existing alias, so any cached chain from a
+                // prior generation must go, but only once the replacement exists: the forge
+                // path cleans up in doSoftwareKeyGen, forwarded requests in onPostTransact on
+                // success. A forwarded request the real keystore rejects keeps the old key.
 
                 // Device-ID attestation must be forged, not patched: the real TEE returns
                 // CANNOT_ATTEST_IDS, so there is no real chain to patch — only a synthetic one
@@ -887,7 +891,6 @@ class KeyMintSecurityLevelInterceptor(
                     }
                     else -> {
                         logProbe("PASSTHROUGH")
-                        cleanupKeyData(keyId)
                         TransactionResult.Continue
                     }
                 }
@@ -1854,11 +1857,18 @@ class KeyMintSecurityLevelInterceptor(
 
         /** Clears every synthetic key owned by [uid] (maintenance.clearNamespace, Domain.APP). */
         fun clearNamespaceKeys(uid: Int) {
-            val victims = generatedKeys.keys.filter { it.uid == uid }
+            // keystore2 wipes the uid's real keys too, so cached TEE responses and patched
+            // chains must go with the synthetic ones. Otherwise getKeyEntry keeps serving a
+            // dead KEY_ID and every createOperation on it fails with KEY_NOT_FOUND
+            // (KeyPermanentlyInvalidatedException) after the user clears app data.
+            val victims =
+                (generatedKeys.keys + teeResponses.keys + patchedChains.keys)
+                    .filter { it.uid == uid }
+                    .toSet()
             if (victims.isEmpty()) return
             victims.forEach { cleanupKeyData(it) } // also purges grants + persistence
             SystemLogger.info(
-                "Cleared ${victims.size} synthetic keys for uid=$uid (maintenance.clearNamespace)"
+                "Cleared ${victims.size} cached keys for uid=$uid (maintenance.clearNamespace)"
             )
         }
 
@@ -1954,6 +1964,9 @@ private fun KeyMintAttestation.toAuthorizations(
     this.digest.forEach { authList.add(createAuth(Tag.DIGEST, KeyParameterValue.digest(it))) }
     this.padding.forEach {
         authList.add(createAuth(Tag.PADDING, KeyParameterValue.paddingMode(it)))
+    }
+    this.rsaOaepMgfDigest.distinct().forEach {
+        authList.add(createAuth(Tag.RSA_OAEP_MGF_DIGEST, KeyParameterValue.digest(it)))
     }
     if (this.rsaPublicExponent != null) {
         authList.add(

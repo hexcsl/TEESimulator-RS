@@ -411,6 +411,9 @@ object AndroidDeviceUtils {
 
     private val osVersionMap =
         mapOf(
+            // SDK 37 (Android 17). The named VERSION_CODES constant does not exist at
+            // compileSdk 36, so use the literal value.
+            SDK_37 to 170000,
             Build.VERSION_CODES.BAKLAVA to 160000,
             Build.VERSION_CODES.VANILLA_ICE_CREAM to 150000,
             Build.VERSION_CODES.UPSIDE_DOWN_CAKE to 140000,
@@ -425,7 +428,9 @@ object AndroidDeviceUtils {
         get() =
             DeviceAttestationService.CachedAttestationData?.osVersion
                 ?: osVersionMap[Build.VERSION.SDK_INT]
-                ?: 160000 // Default to a recent version
+                // Derive a plausible value for unmapped future SDKs instead of pinning to one
+                // release: SDK 26 (Android 8.0) shipped osVersion 80000.
+                ?: (Build.VERSION.SDK_INT - 20) * 10000
 
     private val attestVersionMap =
         mapOf(
@@ -437,6 +442,7 @@ object AndroidDeviceUtils {
             Build.VERSION_CODES.UPSIDE_DOWN_CAKE to 300, // KeyMint 3.0
             Build.VERSION_CODES.VANILLA_ICE_CREAM to 300, // KeyMint 3.0
             Build.VERSION_CODES.BAKLAVA to 400, // KeyMint 4.0
+            SDK_37 to 500, // KeyMint 5.0
         )
 
     /** AOSP-mandated attestation version for the running OS, or null when the SDK is unmapped. */
@@ -570,6 +576,20 @@ object AndroidDeviceUtils {
             }
         }
 
+        // APEX-mounted VINTF fragments (e.g. com.android.hardware.* APEXes) can carry HAL
+        // manifests under /apex/<apex>/etc/vintf.
+        runCatching {
+                File("/apex").listFiles { f -> f.isDirectory }?.forEach { apexDir ->
+                    val vintfDir = File(apexDir, "etc/vintf")
+                    if (vintfDir.isDirectory) {
+                        vintfDir
+                            .listFiles { f -> f.isFile && f.name.endsWith(".xml", ignoreCase = true) }
+                            ?.forEach { files[it.absolutePath] = it }
+                    }
+                }
+            }
+            .onFailure { SystemLogger.debug("Unable to scan APEX VINTF dirs: ${it.message}") }
+
         val all =
             files.values.flatMap { file ->
                 runCatching { parseKeyMintVersions(file) }
@@ -609,8 +629,12 @@ object AndroidDeviceUtils {
                     if (instances.isEmpty()) {
                         emptyList()
                     } else {
+                        // An AIDL <hal> without a <version> element declares version 1
+                        // (libvintf's default). Many KeyMint v1 vendors ship exactly that;
+                        // ignoring it falls back to the SDK guess (e.g. 200 on Android 13)
+                        // which detectors flag as a VINTF mismatch.
                         val parsed =
-                            versions.mapNotNull { version ->
+                            versions.ifEmpty { listOf("1") }.mapNotNull { version ->
                                 version
                                     .toIntOrNull()
                                     ?.takeIf { it > 0 }
@@ -727,6 +751,7 @@ object AndroidDeviceUtils {
     private const val KEYMASTER_INTERFACE_NAME = "IKeymasterDevice"
     private const val DEFAULT_INSTANCE = "default"
     private const val STRONGBOX_INSTANCE = "strongbox"
+    private const val SDK_37 = 37
     private val FQNAME_VERSION_REGEX = Regex("^@([0-9]+(?:\\.[0-9]+)?)::")
     private val HIDL_VERSION_RANGE_REGEX = Regex("^([0-9]+)\\.([0-9]+)-([0-9]+)$")
 

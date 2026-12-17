@@ -60,8 +60,7 @@ object KeyBoxManager {
     fun getAttestationKey(keyStoreFileName: String, algorithm: String): KeyBox? {
         // Atomically get the parsed key map for the file from the cache.
         // If it's not in the cache, the `getOrPut` block is executed to parse and store it.
-        val keyMap =
-            keyStoreCache.getOrPut(keyStoreFileName) { parseKeyStoreFile(keyStoreFileName) }
+        val keyMap = loadKeyMap(keyStoreFileName)
         val keyBox = keyMap[algorithm]
         if (keyBox != null) {
             // Surface attestation cert serials on every fetch so a revoked/leaked keybox is
@@ -92,8 +91,7 @@ object KeyBoxManager {
      * @return The preferred [KeyBox], or `null` if the file contains no usable key.
      */
     fun getAnyAttestationKey(keyStoreFileName: String): KeyBox? {
-        val keyMap =
-            keyStoreCache.getOrPut(keyStoreFileName) { parseKeyStoreFile(keyStoreFileName) }
+        val keyMap = loadKeyMap(keyStoreFileName)
         if (keyMap.isNotEmpty()) logProvisioningOnce(keyStoreFileName)
         return keyMap[KeyProperties.KEY_ALGORITHM_EC] ?: keyMap.values.firstOrNull()
     }
@@ -106,8 +104,7 @@ object KeyBoxManager {
     fun getProvisioning(keyStoreFileName: String): KeyboxProvisioning? {
         provisioningCache[keyStoreFileName]?.let { return it }
         if (provisioningMisses.contains(keyStoreFileName)) return null
-        val keyMap =
-            keyStoreCache.getOrPut(keyStoreFileName) { parseKeyStoreFile(keyStoreFileName) }
+        val keyMap = loadKeyMap(keyStoreFileName)
         val certificates = keyMap.values.flatMap { it.certificates }
         if (certificates.isEmpty()) {
             provisioningMisses.add(keyStoreFileName)
@@ -186,6 +183,18 @@ object KeyBoxManager {
                 "StrongBox). Provide keybox_strongbox.xml or enable strongbox_force_broken to " +
                 "avoid this impossible combination."
         )
+    }
+
+    /**
+     * Returns the parsed keys of a key store file, cached. An empty result (file missing, read
+     * mid-write, or no parsable key) is not cached: otherwise one bad read stuck as "No usable
+     * attestation key" (-75) until the next FileObserver event or engine restart.
+     */
+    private fun loadKeyMap(keyStoreFileName: String): Map<String, KeyBox> {
+        keyStoreCache[keyStoreFileName]?.let { return it }
+        val parsed = parseKeyStoreFile(keyStoreFileName)
+        if (parsed.isNotEmpty()) keyStoreCache[keyStoreFileName] = parsed
+        return parsed
     }
 
     /**
@@ -302,7 +311,7 @@ object KeyBoxManager {
                                             keyPem != null &&
                                             currentCertificatePems.isNotEmpty()
                                     ) {
-                                        val keyPair =
+                                        val parsedPair =
                                             (CertificateHelper.parsePemKeyPair(keyPem)
                                                     as CertificateHelper.OperationResult.Success)
                                                 .data
@@ -313,6 +322,16 @@ object KeyBoxManager {
                                                         CertificateHelper.OperationResult.Success)
                                                     .data
                                             }
+                                        // A PKCS#8 private key comes back without its public half;
+                                        // the first certificate of the entry is the attestation
+                                        // key's own cert, so take the public key from there.
+                                        val keyPair =
+                                            if (parsedPair.public != null) parsedPair
+                                            else
+                                                java.security.KeyPair(
+                                                    certificates.first().publicKey,
+                                                    parsedPair.private,
+                                                )
 
                                         // Derive the TRUE algorithm from the key object itself.
                                         // This is our source of truth.

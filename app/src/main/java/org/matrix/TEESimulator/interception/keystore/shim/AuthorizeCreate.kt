@@ -11,6 +11,16 @@ import org.matrix.TEESimulator.attestation.KeyMintAttestation
 
 object AuthorizeCreate {
 
+    private const val INCOMPATIBLE_MGF_DIGEST = -78
+    private const val UNSUPPORTED_MGF_DIGEST = -79
+    private val supportedMgfDigests = setOf(
+        Digest.SHA1,
+        Digest.SHA_2_224,
+        Digest.SHA_2_256,
+        Digest.SHA_2_384,
+        Digest.SHA_2_512,
+    )
+
     fun check(
         keyParams: KeyMintAttestation?,
         opParams: KeyMintAttestation,
@@ -58,18 +68,29 @@ object AuthorizeCreate {
         if (opParams.digest.any { it !in keyParams.digest }) {
             return KeystoreErrorCodes.incompatibleDigest
         }
-        checkRsaOaepMgfDigest(keyParams, opParams)?.let {
-            return it
+        val isRsaOaep =
+            keyParams.algorithm == Algorithm.RSA &&
+                (opParams.padding.firstOrNull() ?: keyParams.padding.firstOrNull()) ==
+                    PaddingMode.RSA_OAEP
+        val requestedMgfDigests =
+            if (isRsaOaep) opParams.rsaOaepMgfDigest.ifEmpty { listOf(Digest.SHA1) }
+            else opParams.rsaOaepMgfDigest
+        if (requestedMgfDigests.any { it !in supportedMgfDigests }) {
+            return UNSUPPORTED_MGF_DIGEST
+        }
+        // A key with no explicit MGF authorization uses the legacy SHA-1 default.
+        val authorizedMgfDigests = keyParams.rsaOaepMgfDigest.ifEmpty { listOf(Digest.SHA1) }
+        if (requestedMgfDigests.any { it !in authorizedMgfDigests }) {
+            return INCOMPATIBLE_MGF_DIGEST
         }
 
-        if (keyParams.algorithm == Algorithm.AES && opParams.blockMode.contains(BlockMode.GCM)) {
-            val requestedMacLength = opParams.minMacLength
-            val keyMinMacLength = keyParams.minMacLength
-            if (
-                requestedMacLength != null &&
-                    keyMinMacLength != null &&
-                    requestedMacLength < keyMinMacLength
-            ) {
+        if (
+            keyParams.algorithm == Algorithm.AES &&
+                (opParams.blockMode.firstOrNull() ?: keyParams.blockMode.firstOrNull()) ==
+                    BlockMode.GCM
+        ) {
+            val bits = opParams.macLength ?: return -53
+            if (!CryptoMacLengths.valid(bits, maxOf(96, keyParams.minMacLength ?: 96), 128)) {
                 return KeystoreErrorCodes.invalidMacLength
             }
         }
@@ -86,10 +107,10 @@ object AuthorizeCreate {
     }
 
     /**
-     * AOSP Tag::RSA_OAEP_MGF_DIGEST semantics: an explicit begin() MGF1 digest must be present in
-     * the key's authorized set (else INCOMPATIBLE_MGF_DIGEST), and Digest.NONE is never usable
-     * (UNSUPPORTED_MGF_DIGEST). An omitted begin() MGF1 digest defaults to SHA-1, which must then be
-     * part of the key's explicitly authorized set (else INCOMPATIBLE_MGF_DIGEST).
+     * AOSP Tag::RSA_OAEP_MGF_DIGEST semantics for a real hardware key: an explicit begin() MGF1
+     * digest must be present in the key's authorized set (else INCOMPATIBLE_MGF_DIGEST), and
+     * Digest.NONE is never usable (UNSUPPORTED_MGF_DIGEST). An omitted begin() MGF1 digest
+     * defaults to SHA-1, which must be part of an explicit authorized set.
      */
     fun checkRsaOaepMgfDigest(
         keyParams: KeyMintAttestation,
@@ -99,14 +120,14 @@ object AuthorizeCreate {
         if (!opParams.padding.contains(PaddingMode.RSA_OAEP)) return null
         val keyMgf = keyParams.rsaOaepMgfDigest
         val opMgf = opParams.rsaOaepMgfDigest
-        if (opMgf.contains(Digest.NONE)) return KeystoreErrorCodes.unsupportedMgfDigest
+        if (opMgf.contains(Digest.NONE)) return UNSUPPORTED_MGF_DIGEST
         if (opMgf.isEmpty()) {
             if (keyMgf.isNotEmpty() && !keyMgf.contains(Digest.SHA1)) {
-                return KeystoreErrorCodes.incompatibleMgfDigest
+                return INCOMPATIBLE_MGF_DIGEST
             }
             return null
         }
-        if (opMgf.any { it !in keyMgf }) return KeystoreErrorCodes.incompatibleMgfDigest
+        if (opMgf.any { it !in keyMgf }) return INCOMPATIBLE_MGF_DIGEST
         return null
     }
 

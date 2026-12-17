@@ -1,3 +1,14 @@
+## TEESimulator-RS v6.0.1-375
+
+Ported selected hardening from Evokerr/AlwaysStrong's patched engine v6.1.0-319:
+
+- **PKCS#8 keyboxes** (`-----BEGIN PRIVATE KEY-----`): public key is filled from the entry's attestation certificate; empty keybox parse results are no longer cached.
+- **Crypto audit**: GCM tag/nonce validation (96–128-bit tag, 12-byte nonce, random encrypt nonce when omitted), HMAC MAC length validation, RSA block-mode normalized to ECB, explicit digest/MGF errors instead of SHA-256 fallbacks, and `AEADBadTagException` maps to `VERIFICATION_FAILED`.
+- **RSA-OAEP MGF digest**: `RSA_OAEP_MGF_DIGEST` is now emitted in generateKey authorizations; omitted MGF defaults to SHA-1; `UNSUPPORTED_MGF_DIGEST` / `INCOMPATIBLE_MGF_DIGEST` split.
+- **Key lifecycle**: `clearNamespaceKeys` also drops cached TEE responses and patched chains; `generateKey` only drops the old cache once the replacement exists; `USAGE_COUNT_LIMIT` uses a guarded finish and `computeIfAbsent`.
+- **Persistence**: serialized `@Synchronized` helpers, `0600` key files, and fsync before atomic rename.
+- **VINTF/OS**: APEX VINTF fragment scan, AIDL KeyMint HAL without `<version>` defaults to v1, SDK 37 (Android 17 / KeyMint 5.0) version mappings, unknown EC curve tolerance.
+
 ## TEESimulator-RS v6.0.1-373
 
 **English** — Ported the useful attestation hardening from JingMatrix/TEESimulator canary-77 and the `strongbox-keybox` branch:

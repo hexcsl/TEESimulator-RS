@@ -72,6 +72,7 @@ object GeneratedKeyPersistence {
         return fileLocks.computeIfAbsent(filename) { ReentrantLock() }
     }
 
+    @Synchronized
     fun save(
         keyId: KeyIdentifier,
         keyPair: KeyPair?,
@@ -97,7 +98,8 @@ object GeneratedKeyPersistence {
         try {
             SystemLogger.debug("[Persistence] Lock acquired for $filename")
             runCatching {
-                    PERSISTENCE_DIR.mkdirs()
+                    check(PERSISTENCE_DIR.isDirectory || PERSISTENCE_DIR.mkdirs())
+                    android.system.Os.chmod(PERSISTENCE_DIR.absolutePath, 448)
                     val finalFile = File(PERSISTENCE_DIR, filename)
                     val tmpFile = File(PERSISTENCE_DIR, "$filename.tmp")
 
@@ -154,6 +156,11 @@ object GeneratedKeyPersistence {
                         throw e
                     }
 
+                    // Flush the tmp file to storage before the atomic rename. Without this a
+                    // crash right after rename can leave a zero-length or truncated record.
+                    android.system.Os.chmod(tmpFile.absolutePath, 384)
+                    FileOutputStream(tmpFile, true).use { it.fd.sync() }
+
                     // Atomic rename — if this fails the tmp is left behind and cleaned on next
                     // deleteAll
                     if (!tmpFile.renameTo(finalFile)) {
@@ -177,6 +184,7 @@ object GeneratedKeyPersistence {
         }
     }
 
+    @Synchronized
     fun delete(keyId: KeyIdentifier) {
         runCatching {
                 val file = File(PERSISTENCE_DIR, keyFileName(keyId.uid, keyId.alias))
@@ -194,6 +202,7 @@ object GeneratedKeyPersistence {
             .onFailure { e -> SystemLogger.error("Failed to delete persisted key $keyId", e) }
     }
 
+    @Synchronized
     fun deleteAll() {
         runCatching {
                 if (!PERSISTENCE_DIR.exists()) {
@@ -217,6 +226,7 @@ object GeneratedKeyPersistence {
             .onFailure { e -> SystemLogger.error("Failed to delete all persisted keys", e) }
     }
 
+    @Synchronized
     fun loadAll(securityLevel: Int): List<PersistedKeyData> {
         if (!PERSISTENCE_DIR.exists()) {
             SystemLogger.debug("No persistent_keys directory, nothing to load")
@@ -327,6 +337,7 @@ object GeneratedKeyPersistence {
     // reconstructing authorization parameters from the response. This avoids
     // pulling keymint Tag dependencies into this file and is correct because
     // the only field that changes post-generation is the patched cert chain.
+    @Synchronized
     fun rePersistIfNeeded(
         callingUid: Int,
         generatedKeyInfo: KeyMintSecurityLevelInterceptor.GeneratedKeyInfo,

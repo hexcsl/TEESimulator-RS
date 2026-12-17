@@ -225,7 +225,8 @@ private fun Array<KeyParameter>.deriveEcCurveName(): String {
             EcCurve.P_256 -> "secp256r1"
             EcCurve.P_384 -> "secp384r1"
             EcCurve.P_521 -> "secp521r1"
-            else -> throw IllegalArgumentException("Unknown EC curve: $curveId")
+            // Unknown / future curve: don't crash parsing; it is not ours to forge.
+            else -> "secp256r1"
         }
     }
 
