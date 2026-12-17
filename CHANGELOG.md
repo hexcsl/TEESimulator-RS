@@ -1,5 +1,15 @@
 # AlwaysStrong changelog
 
+## v1.0.13
+
+**Fix: Keybox diagnostics now load reliably and show the provisioning data directly from the keybox.**
+
+- **Direct certificate decoding.** The WebUI's "Keybox provisioning info" card no longer depends on catching a one-time engine log line inside the last 6000 lines of logcat (which had usually scrolled away on a busy device, leaving the card empty). New `keybox_diag.sh` extracts only the `<Certificate>` elements (never private keys) and the WebUI decodes the X.509 RKP `provisioningInfo` extension (`1.3.6.1.4.1.11129.2.1.30`, DER + CBOR) itself, showing the 30-day certificate count, manufacturer, boot/build verdicts, build fingerprint, verified boot hash and attested entity.
+- **Reliable Refresh.** Tapping Refresh always starts a fresh read (even if an earlier read is still running), shows a loading state, has a 12-second client timeout and confirms completion with a toast. Engine policy falls back to the live `strongbox_force_broken` state if its boot-time log line is gone.
+- **Engine log + local warnings.** The helper reads the full tag-filtered TEESimulator log buffer (not a global tail window) with a timeout, and the WebUI also derives the cross-device, high-issuance and non-APPROVED boot-verdict warnings locally from the decoded provisioningInfo when those log lines are missing. Shared-strongbox and parse-error warnings still come from the engine log.
+- **Clearer states.** If the keybox has no RKP provisioningInfo extension (ordinary/factory keybox), the card says so explicitly, while still showing file sizes, live StrongBox policy and any warnings. Russian/Turkish/English strings updated.
+- `collect_logs.sh` uses the same helper (without certificate blobs) for its StrongBox / RKP section.
+
 ## v1.0.12
 
 **Engine v6.0.1-375 + installer/Play-stack hardening and optional status notifications.**
