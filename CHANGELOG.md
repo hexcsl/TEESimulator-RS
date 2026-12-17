@@ -1,5 +1,17 @@
 # AlwaysStrong changelog
 
+## v1.0.10
+
+**Attestation hardening from upstream canary-77 + strongbox-keybox.** The bundled engine is now source-built TEESimulator-RS v6.0.1-373, porting the useful pieces we found in JingMatrix/TEESimulator `dev` and `strongbox-keybox` (without touching the broken real TEE RKP):
+
+- **RKP keybox `provisioningInfo` support.** The engine decodes OID 1.3.6.1.4.1.11129.2.1.30, logs the documented 30-day certificate issuance count, manufacturer, boot verdict, fingerprint and boot hash, warns when the keybox was provisioned for another device, high issuance count (abuse signal) or non-APPROVED state, and uses the keybox's verified-boot hash in the Root of Trust when it states one.
+- **StrongBox level isolation.** New optional `/data/adb/tricky_store/keybox_strongbox.xml` signs StrongBox-level keys with their own batch key; without it a one-time warning flags the shared TEE keybox contradiction. A new `strongbox_force_broken` marker (create it, e.g. `su -c 'touch /data/adb/tricky_store/strongbox_force_broken'`) presents StrongBox as unavailable to target apps (`HARDWARE_TYPE_UNAVAILABLE`, existing StrongBox keys read back as missing) so they fall back to TEE; remove the file to restore. Other apps keep the real StrongBox.
+- **StrongBox version ceiling.** Attestation and KeyMint versions resolve per VINTF HAL instance: StrongBox now reads the `strongbox` instance instead of reusing the TEE/default version ceiling.
+- **RKP-only property cleanup.** Deletes `remote_provisioning.tee.rkp_only` and `remote_provisioning.strongbox.rkp_only` while active and re-checks every 30s (OnePlus Android 16 vendor props re-assert them); original values are recorded in `rkp_only_original.txt`. A reboot without the module restores vendor defaults.
+
+- `build.sh` pins `hexcsl/TEESimulator-RS` release `v6.0.1-373` (`TEESimulator-RS-v6.0.1-373-Release-NoEnhanced.zip`).
+- Still includes the software-key StrongBox op-window fix (v1.0.8) and `canAttestDeviceIds` fix (v1.0.9).
+
 ## v1.0.9
 
 **Device-ID capability fix.** The bundled engine is now source-built TEESimulator-RS v6.0.1-371, which includes the `canAttestDeviceIds` port from Enginex0: when the real TEE cannot attest device IDs/properties (including a dead TEE), `generateKey` returns `CANNOT_ATTEST_IDS` instead of forging that capability. This removes the over-capability tell that can leave Play Integrity at `MEETS_BASIC_INTEGRITY` even with a valid keybox and fingerprint.
