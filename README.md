@@ -134,6 +134,19 @@ Controls global `ro.boot.*` property spoofing. Values: `auto` (default), `force`
 
 In `auto`, Oplus-family devices (OnePlus/OPPO/realme/Oplus) skip boot-state prop spoofing to avoid conflicts with vendor TEE services such as ultrasonic fingerprint calibration. Create `/data/adb/tricky_store/boot_props_mode` with `force` to restore the old behavior, or `disable` to turn it off on any device.
 
+### StrongBox keybox and policy
+
+TEE and StrongBox are two separately provisioned KeyMint instances with different batch keys, and the batch certificate names its level (`O=TEE` vs `O=StrongBox`, or `title=TEE` / `title=StrongBox`). Signing a StrongBox key with the TEE keybox produces an issuer/record pair no hardware makes.
+
+- Place a StrongBox-provisioned keybox at `/data/adb/tricky_store/keybox_strongbox.xml` to sign StrongBox-level keys with it. Without the file, StrongBox falls back to the normal keybox and a warning is logged.
+- Create `/data/adb/tricky_store/strongbox_force_broken` (touch it, or write `true`) to present StrongBox as unavailable to target apps. `getSecurityLevel(STRONGBOX)` then answers with keystore2's `HARDWARE_TYPE_UNAVAILABLE`, existing StrongBox keys read back as missing, and apps fall back to the TEE. Other apps keep the real StrongBox. Remove the file to restore StrongBox. This applies to Android 12+.
+
+### RKP keybox metadata and RKP-only properties
+
+An RKP keybox carries `provisioningInfo` (OID `1.3.6.1.4.1.11129.2.1.30`) stating the verified-boot hash and device identity it was issued for, plus the number of certificates issued to that device in the last 30 days. The engine logs this once per keybox (and warns about a different device identity, high issuance count or non-APPROVED boot verdict). When the keybox states a verified-boot hash, generated/patched attestations use that hash in their Root of Trust, so the leaf and the keybox chain do not contradict each other.
+
+The engine also deletes the vendor `remote_provisioning.tee.rkp_only` and `remote_provisioning.strongbox.rkp_only` properties while active (re-checking periodically), because on OnePlus Android 16 vendor props re-assert them. Unset reads as false, allowing the keybox path to work; a reboot without the module restores the vendor defaults. Original values are recorded in `/data/adb/tricky_store/rkp_only_original.txt`.
+
 ## Building from source
 
 You need JDK 21, the Android SDK and NDK 29, Rust (stable) with the `aarch64-linux-android` target, and `cargo-ndk`.

@@ -73,6 +73,17 @@ class KeyMintSecurityLevelInterceptor(
         callingPid: Int,
         data: Parcel,
     ): TransactionResult {
+        if (
+            securityLevel == SecurityLevel.STRONGBOX &&
+                ConfigurationManager.isStrongBoxForcedBroken() &&
+                !ConfigurationManager.shouldSkipUid(callingUid)
+        ) {
+            SystemLogger.info(
+                "[TX_ID: $txId] StrongBox interceptor refusing transaction " +
+                    "(strongbox_force_broken) for uid=$callingUid"
+            )
+            return InterceptorUtils.createErrorReply(KEYMINT_HARDWARE_TYPE_UNAVAILABLE)
+        }
         when (code) {
             GENERATE_KEY_TRANSACTION -> {
                 logTransaction(txId, transactionNames[code]!!, callingUid, callingPid)
@@ -160,7 +171,11 @@ class KeyMintSecurityLevelInterceptor(
                 }
                 if (originalChain != null && originalChain.size > 1) {
                     val newChain =
-                        AttestationPatcher.patchCertificateChain(originalChain, callingUid)
+                        AttestationPatcher.patchCertificateChain(
+                            originalChain,
+                            callingUid,
+                            securityLevel = securityLevel,
+                        )
                     CertificateHelper.updateCertificateChain(metadata, newChain).getOrThrow()
                     metadata.authorizations =
                         InterceptorUtils.patchAuthorizations(metadata.authorizations, callingUid)
@@ -274,6 +289,7 @@ class KeyMintSecurityLevelInterceptor(
                     callingUid,
                     certNotBefore,
                     certNotAfter,
+                    securityLevel = securityLevel,
                 )
 
             val key = metadata.key ?: return TransactionResult.SkipTransaction
@@ -1152,9 +1168,19 @@ class KeyMintSecurityLevelInterceptor(
                         Algorithm.RSA -> "RSA"
                         else -> return null
                     }
-                val keyboxFile = ConfigurationManager.getKeyboxFileForUid(callingUid)
+                val keyboxFile =
+                    ConfigurationManager.getKeyboxFileForUid(callingUid, securityLevel)
+                if (
+                    securityLevel == SecurityLevel.STRONGBOX &&
+                        keyboxFile != ConfigurationManager.STRONGBOX_KEYBOX_FILE
+                ) {
+                    KeyBoxManager.warnSharedStrongBoxKeybox(keyboxFile)
+                }
                 val keybox =
                     KeyBoxManager.getAttestationKey(keyboxFile, algorithmName) ?: return null
+                val attestBootHash =
+                    KeyBoxManager.getProvisioningBootHash(keyboxFile)
+                        ?: AndroidDeviceUtils.bootHash
 
                 val keyboxPrivateKeyBytes = keybox.keyPair.private.encoded
                 val keyboxCertChainBytes =
@@ -1191,7 +1217,7 @@ class KeyMintSecurityLevelInterceptor(
                         vendorPatchLevel = AndroidDeviceUtils.getVendorPatchLevelLong(callingUid),
                         bootPatchLevel = AndroidDeviceUtils.getBootPatchLevelLong(callingUid),
                         bootKey = AndroidDeviceUtils.bootKey,
-                        bootHash = AndroidDeviceUtils.bootHash,
+                        bootHash = attestBootHash,
                         creationDatetime = System.currentTimeMillis(),
                         attestationApplicationId = appId?.octets ?: ByteArray(0),
                         moduleHash =
@@ -1626,6 +1652,7 @@ class KeyMintSecurityLevelInterceptor(
         private const val TEE_OP_LATENCY_FLOOR_MS = 4L
         private const val KEYMINT_TOO_MANY_OPERATIONS = -31
         private const val KEYMINT_CANNOT_ATTEST_IDS = -66
+        private const val KEYMINT_HARDWARE_TYPE_UNAVAILABLE = -68
         private const val KEYMINT_UNKNOWN_ERROR = -1000
         private const val SECURE_HW_COMMUNICATION_FAILED = -49
         private const val MAX_CONCURRENT_OPS_PER_UID = 15

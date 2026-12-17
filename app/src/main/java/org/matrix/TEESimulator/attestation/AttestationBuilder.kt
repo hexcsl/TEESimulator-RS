@@ -20,6 +20,7 @@ import org.bouncycastle.asn1.DERTaggedObject
 import org.bouncycastle.asn1.x509.Extension
 import org.matrix.TEESimulator.config.ConfigurationManager
 import org.matrix.TEESimulator.logging.SystemLogger
+import org.matrix.TEESimulator.pki.KeyBoxManager
 import org.matrix.TEESimulator.util.AndroidDeviceUtils
 import org.matrix.TEESimulator.util.AndroidDeviceUtils.DO_NOT_REPORT
 
@@ -57,9 +58,29 @@ object AttestationBuilder {
      * Builds the `RootOfTrust` ASN.1 sequence. This contains critical boot state information.
      *
      * @param originalRootOfTrust An optional, pre-existing RoT to extract the boot hash from.
+     * @param uid The UID whose per-package keybox selects the provisioned boot hash.
+     * @param securityLevel The security level (TEE / StrongBox) selecting the keybox.
      * @return The constructed [DERSequence] for the Root of Trust.
      */
-    internal fun buildRootOfTrust(originalRootOfTrust: ASN1Encodable?): DERSequence {
+    internal fun buildRootOfTrust(
+        originalRootOfTrust: ASN1Encodable?,
+        uid: Int,
+        securityLevel: Int,
+    ): DERSequence {
+        // An RKP keybox records the verified-boot hash of the device it was provisioned for. Attest
+        // that hash rather than this device's own when the keybox states one, so the leaf's root of
+        // trust and the batch certificate's provisioningInfo do not contradict each other.
+        val keyboxHash =
+            KeyBoxManager.getProvisioningBootHash(
+                ConfigurationManager.getKeyboxFileForUid(uid, securityLevel)
+            )
+        val effectiveBootHash = keyboxHash ?: AndroidDeviceUtils.bootHash
+        if (keyboxHash != null && !keyboxHash.contentEquals(AndroidDeviceUtils.bootHash)) {
+            SystemLogger.debug {
+                "RootOfTrust verifiedBootHash from keybox provisioningInfo: " +
+                    "${keyboxHash.joinToString("") { "%02x".format(it) }}"
+            }
+        }
         val rootOfTrustElements = arrayOfNulls<ASN1Encodable>(4)
         rootOfTrustElements[AttestationConstants.ROOT_OF_TRUST_VERIFIED_BOOT_KEY_INDEX] =
             DEROctetString(AndroidDeviceUtils.bootKey)
@@ -68,7 +89,7 @@ object AttestationBuilder {
         rootOfTrustElements[AttestationConstants.ROOT_OF_TRUST_VERIFIED_BOOT_STATE_INDEX] =
             ASN1Enumerated(0) // verifiedBootState: Verified
         rootOfTrustElements[AttestationConstants.ROOT_OF_TRUST_VERIFIED_BOOT_HASH_INDEX] =
-            DEROctetString(AndroidDeviceUtils.bootHash)
+            DEROctetString(effectiveBootHash)
 
         return DERSequence(rootOfTrustElements)
     }
@@ -331,7 +352,7 @@ object AttestationBuilder {
                 DERTaggedObject(
                     true,
                     AttestationConstants.TAG_ROOT_OF_TRUST,
-                    buildRootOfTrust(null),
+                    buildRootOfTrust(null, uid, securityLevel),
                 ),
             )
         )

@@ -61,6 +61,7 @@ object InterceptorUtils {
             -55 -> "Error::Km(CALLER_NONCE_PROHIBITED)"
             -57 -> "Error::Km(INVALID_MAC_LENGTH)"
             -66 -> "Error::Km(CANNOT_ATTEST_IDS)"
+            -68 -> "Error::Rc(HARDWARE_TYPE_UNAVAILABLE)"
             -74 -> "Error::Km(ATTESTATION_KEYS_NOT_PROVISIONED)"
             -75 -> "Error::Km(ATTESTATION_IDS_NOT_PROVISIONED)"
             -76 -> "Error::Km(INVALID_OPERATION)"

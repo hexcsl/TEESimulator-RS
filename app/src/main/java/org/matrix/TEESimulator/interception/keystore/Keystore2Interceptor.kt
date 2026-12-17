@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ServiceManager
+import android.security.KeyStore
 import android.system.keystore2.Domain
 import android.system.keystore2.IKeystoreService
 import android.system.keystore2.KeyDescriptor
@@ -52,6 +53,8 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
         InterceptorUtils.getTransactCode(stubBinderClass, "getNumberOfEntries")
     private val GRANT_TRANSACTION = InterceptorUtils.getTransactCode(stubBinderClass, "grant")
     private val UNGRANT_TRANSACTION = InterceptorUtils.getTransactCode(stubBinderClass, "ungrant")
+    private val GET_SECURITY_LEVEL_TRANSACTION =
+        InterceptorUtils.getTransactCode(stubBinderClass, "getSecurityLevel")
 
     private val transactionNames: Map<Int, String> by lazy {
         stubBinderClass.declaredFields
@@ -94,6 +97,7 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
                 GET_NUMBER_OF_ENTRIES_TRANSACTION,
                 GRANT_TRANSACTION,
                 UNGRANT_TRANSACTION,
+                if (GET_SECURITY_LEVEL_TRANSACTION >= 0) GET_SECURITY_LEVEL_TRANSACTION else null,
             )
             .toIntArray()
     }
@@ -176,6 +180,27 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
         callingPid: Int,
         data: Parcel,
     ): TransactionResult {
+        if (code == GET_SECURITY_LEVEL_TRANSACTION) {
+            // A StrongBox key minted with the TEE keybox has an impossible issuer/level pair.
+            // When strongbox_force_broken is set, present the level exactly as a device whose
+            // StrongBox HAL is absent: keystore2's HARDWARE_TYPE_UNAVAILABLE, so target apps take
+            // their normal fallback to the TEE.
+            if (
+                !ConfigurationManager.shouldSkipUid(callingUid) &&
+                    ConfigurationManager.isStrongBoxForcedBroken()
+            ) {
+                data.enforceInterface(IKeystoreService.DESCRIPTOR)
+                val requestedLevel = data.readInt()
+                if (requestedLevel == SecurityLevel.STRONGBOX) {
+                    SystemLogger.info(
+                        "[TX_ID: $txId] StrongBox presented unavailable " +
+                            "(strongbox_force_broken) for uid=$callingUid"
+                    )
+                    return InterceptorUtils.createErrorReply(KeyStore.HARDWARE_TYPE_UNAVAILABLE)
+                }
+            }
+            return TransactionResult.ContinueAndSkipPost
+        }
         if (code == GET_NUMBER_OF_ENTRIES_TRANSACTION) {
             logTransaction(txId, transactionNames[code]!!, callingUid, callingPid, true)
             return if (ConfigurationManager.shouldSkipUid(callingUid))
@@ -313,6 +338,12 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
                             descriptor.nspace,
                         )
                     if (info?.response != null) {
+                        if (isHiddenStrongBoxKey(info.response, callingUid)) {
+                            SystemLogger.info(
+                                "[TX_ID: $txId] StrongBox key hidden (strongbox_force_broken) for uid=$callingUid"
+                            )
+                            return InterceptorUtils.createErrorReply(RESPONSE_KEY_NOT_FOUND)
+                        }
                         SystemLogger.info(
                             "[TX_ID: $txId] Found generated response via KEY_ID nspace=${descriptor.nspace}"
                         )
@@ -325,6 +356,12 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
                             descriptor.nspace,
                         )
                     if (teeResp != null) {
+                        if (isHiddenStrongBoxKey(teeResp, callingUid)) {
+                            SystemLogger.info(
+                                "[TX_ID: $txId] StrongBox key hidden (strongbox_force_broken) for uid=$callingUid"
+                            )
+                            return InterceptorUtils.createErrorReply(RESPONSE_KEY_NOT_FOUND)
+                        }
                         SystemLogger.info(
                             "[TX_ID: $txId] Found TEE response via KEY_ID nspace=${descriptor.nspace}"
                         )
@@ -352,6 +389,13 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
                 return if (ConfigurationManager.shouldSkipUid(callingUid))
                     TransactionResult.ContinueAndSkipPost
                 else TransactionResult.Continue
+            }
+
+            if (isHiddenStrongBoxKey(response, callingUid)) {
+                SystemLogger.info(
+                    "[TX_ID: $txId] StrongBox key hidden (strongbox_force_broken) for uid=$callingUid"
+                )
+                return InterceptorUtils.createErrorReply(RESPONSE_KEY_NOT_FOUND)
             }
 
             if (KeyMintSecurityLevelInterceptor.isAttestationKey(keyId))
@@ -653,7 +697,13 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
                             "[TX_ID: $txId] No cached chain for $keyId. Performing live patch as a fallback."
                         )
                         finalChain =
-                            AttestationPatcher.patchCertificateChain(originalChain, callingUid)
+                            AttestationPatcher.patchCertificateChain(
+                                originalChain,
+                                callingUid,
+                                securityLevel =
+                                    response.metadata?.keySecurityLevel
+                                        ?: SecurityLevel.TRUSTED_ENVIRONMENT,
+                            )
                         KeyMintSecurityLevelInterceptor.patchedChains[keyId] = finalChain
                     }
 
@@ -718,6 +768,12 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
         SystemLogger.uidLog(uid, txId, "served-keys", AttestationPatcher.formatChainKeys(chain))
         SystemLogger.uidLog(uid, txId, "served-verify", AttestationPatcher.formatChainVerification(chain))
     }
+
+    /** Whether [response] is a StrongBox key hidden while strongbox_force_broken is active. */
+    private fun isHiddenStrongBoxKey(response: KeyEntryResponse, uid: Int): Boolean =
+        ConfigurationManager.isStrongBoxForcedBroken() &&
+            !ConfigurationManager.shouldSkipUid(uid) &&
+            response.metadata?.keySecurityLevel == SecurityLevel.STRONGBOX
 
     private fun handleUpdateSubcomponent(callingUid: Int, data: Parcel): TransactionResult {
         data.enforceInterface(IKeystoreService.DESCRIPTOR)

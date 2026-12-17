@@ -1,5 +1,6 @@
 package org.matrix.TEESimulator.attestation
 
+import android.hardware.security.keymint.SecurityLevel
 import android.security.keystore.KeyProperties
 import java.nio.charset.StandardCharsets
 import java.security.PrivateKey
@@ -48,6 +49,7 @@ object AttestationPatcher {
         uid: Int,
         notBefore: Date? = null,
         notAfter: Date? = null,
+        securityLevel: Int = SecurityLevel.TRUSTED_ENVIRONMENT,
     ): Array<Certificate> {
         if (originalChain.isNullOrEmpty()) {
             SystemLogger.error("Attempted to patch a null or empty certificate chain for UID $uid.")
@@ -65,7 +67,8 @@ object AttestationPatcher {
 
                 // 2. Get the appropriate keybox for the given algorithm to sign the new
                 // certificate.
-                val keybox = getKeyboxForUidAndAlgorithm(uid, originalLeaf.sigAlgName)
+                val keybox =
+                    getKeyboxForUidAndAlgorithm(uid, originalLeaf.sigAlgName, securityLevel)
 
                 // 3. Create the new, patched leaf certificate.
                 val patchedLeaf =
@@ -76,6 +79,7 @@ object AttestationPatcher {
                         uid,
                         notBefore,
                         notAfter,
+                        securityLevel,
                     )
 
                 // 4. Construct the NEW, VALID chain by prepending the patched leaf to the keybox's
@@ -112,6 +116,7 @@ object AttestationPatcher {
         uid: Int,
         notBefore: Date? = null,
         notAfter: Date? = null,
+        securityLevel: Int = SecurityLevel.TRUSTED_ENVIRONMENT,
     ): Certificate {
         // The issuer of our new leaf is the subject of the first certificate in our custom keybox
         // chain.
@@ -136,7 +141,8 @@ object AttestationPatcher {
             )
 
         // Create the new, patched attestation extension.
-        val patchedExtension = createPatchedAttestationExtension(parsedAttestation, uid)
+        val patchedExtension =
+            createPatchedAttestationExtension(parsedAttestation, uid, securityLevel)
 
         // Copy all other extensions from the original certificate, except for the attestation.
         originalLeafHolder.extensions.extensionOIDs.forEach {
@@ -175,8 +181,18 @@ object AttestationPatcher {
      * @return The algorithm-matching [KeyBox] when present, otherwise any available key (fail-safe).
      * @throws IllegalArgumentException only if the keybox file contains no usable signing key.
      */
-    private fun getKeyboxForUidAndAlgorithm(uid: Int, algorithm: String): KeyBox {
-        val keyboxFile = ConfigurationManager.getKeyboxFileForUid(uid)
+    private fun getKeyboxForUidAndAlgorithm(
+        uid: Int,
+        algorithm: String,
+        securityLevel: Int = SecurityLevel.TRUSTED_ENVIRONMENT,
+    ): KeyBox {
+        val keyboxFile = ConfigurationManager.getKeyboxFileForUid(uid, securityLevel)
+        if (
+            securityLevel == SecurityLevel.STRONGBOX &&
+                keyboxFile != ConfigurationManager.STRONGBOX_KEYBOX_FILE
+        ) {
+            KeyBoxManager.warnSharedStrongBoxKeybox(keyboxFile)
+        }
 
         // Normalize the algorithm name. The input might be a full signature algorithm
         // (e.g., "SHA256withRSA") or just the key type (e.g., "RSA").
@@ -453,7 +469,11 @@ object AttestationPatcher {
     }
 
     /** Constructs a new, patched attestation extension using simulated device properties. */
-    private fun createPatchedAttestationExtension(parsed: ParsedAttestation, uid: Int): Extension {
+    private fun createPatchedAttestationExtension(
+        parsed: ParsedAttestation,
+        uid: Int,
+        securityLevel: Int = SecurityLevel.TRUSTED_ENVIRONMENT,
+    ): Extension {
         val (allFields, teeEnforcedMap, originalRootOfTrust) = parsed
 
         SystemLogger.verbose {
@@ -463,7 +483,8 @@ object AttestationPatcher {
         }
 
         // Build the new Root of Trust and add/replace it in the map.
-        val newRootOfTrust = AttestationBuilder.buildRootOfTrust(originalRootOfTrust)
+        val newRootOfTrust =
+            AttestationBuilder.buildRootOfTrust(originalRootOfTrust, uid, securityLevel)
         teeEnforcedMap[AttestationConstants.TAG_ROOT_OF_TRUST] =
             DERTaggedObject(true, AttestationConstants.TAG_ROOT_OF_TRUST, newRootOfTrust)
 

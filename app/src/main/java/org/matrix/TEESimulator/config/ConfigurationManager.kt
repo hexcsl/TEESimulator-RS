@@ -1,6 +1,7 @@
 package org.matrix.TEESimulator.config
 
 import android.content.pm.IPackageManager
+import android.hardware.security.keymint.SecurityLevel
 import android.os.Build
 import android.os.FileObserver
 import android.os.IBinder
@@ -33,6 +34,13 @@ object ConfigurationManager {
     private const val TARGET_PACKAGES_FILE = "target.txt"
     private const val PATCH_LEVEL_FILE = "security_patch.txt"
     private const val DEFAULT_KEYBOX_FILE = "keybox.xml"
+    // Optional second keybox for the StrongBox security level. Hardware provisions TEE and
+    // StrongBox with separate batch keys, so a StrongBox leaf signed by the TEE keybox has a
+    // contradictory issuer/securityLevel pair.
+    const val STRONGBOX_KEYBOX_FILE = "keybox_strongbox.xml"
+    // Marker: when present (and not "0"/"false"/"off"), target apps see StrongBox as unavailable
+    // and fall back to the TEE, instead of receiving a contradictory shared-keybox attestation.
+    private const val STRONGBOX_FORCE_BROKEN_FILE = "strongbox_force_broken"
     private val configRoot = File(CONFIG_PATH)
 
     // --- In-Memory Configuration State ---
@@ -40,6 +48,7 @@ object ConfigurationManager {
     @Volatile private var packageKeyboxes = mapOf<String, String>()
     @Volatile private var globalCustomPatchLevel: CustomPatchLevel? = null
     @Volatile private var packagePatchLevels = mapOf<String, CustomPatchLevel>()
+    @Volatile private var strongBoxForceBroken = false
 
     // Cache for UID to package name resolution.
     private val uidToPackagesCache = ConcurrentHashMap<Int, Array<String>>()
@@ -66,6 +75,7 @@ object ConfigurationManager {
         // Initial load of all configuration files.
         loadTargetPackages(File(configRoot, TARGET_PACKAGES_FILE))
         loadPatchLevelConfig(File(configRoot, PATCH_LEVEL_FILE))
+        loadStrongBoxPolicy()
         // Start watching for any subsequent file changes.
         ConfigObserver.startWatching()
         SystemLogger.info("Configuration initialized and file observer started.")
@@ -78,9 +88,38 @@ object ConfigurationManager {
      * @param uid The calling UID.
      * @return The name of the keybox file, or the default if none is specified.
      */
-    fun getKeyboxFileForUid(uid: Int): String {
+    fun getKeyboxFileForUid(uid: Int): String =
+        getKeyboxFileForUid(uid, SecurityLevel.TRUSTED_ENVIRONMENT)
+
+    /**
+     * Resolves the keybox for [uid] at [securityLevel]. The StrongBox level prefers the dedicated
+     * `keybox_strongbox.xml` when it exists, so the two hardware levels can present their own batch
+     * certificates; otherwise it falls back to the normal keybox (and logs the mixed-level tell).
+     */
+    fun getKeyboxFileForUid(uid: Int, securityLevel: Int): String {
+        if (securityLevel == SecurityLevel.STRONGBOX) {
+            val strongBoxFile = File(configRoot, STRONGBOX_KEYBOX_FILE)
+            if (strongBoxFile.isFile && strongBoxFile.length() > 0) return STRONGBOX_KEYBOX_FILE
+        }
         val packages = getPackagesForUid(uid)
         return packages.firstNotNullOfOrNull { pkg -> packageKeyboxes[pkg] } ?: DEFAULT_KEYBOX_FILE
+    }
+
+    /** Whether target apps should see StrongBox as unavailable (falling back to the TEE). */
+    fun isStrongBoxForcedBroken(): Boolean = strongBoxForceBroken
+
+    private fun loadStrongBoxPolicy() {
+        val file = File(configRoot, STRONGBOX_FORCE_BROKEN_FILE)
+        val raw =
+            if (file.isFile) {
+                runCatching { file.readText().trim().lowercase() }.getOrDefault("")
+            } else {
+                ""
+            }
+        strongBoxForceBroken =
+            file.isFile &&
+                raw !in setOf("0", "false", "off", "no", "disable", "disabled", "none")
+        SystemLogger.info("StrongBox policy: forceBroken=$strongBoxForceBroken")
     }
 
     fun shouldPatch(uid: Int): Boolean {
@@ -304,6 +343,7 @@ object ConfigurationManager {
                 PATCH_LEVEL_FILE ->
                     file?.let { loadPatchLevelConfig(it) }
                         ?: SystemLogger.warning("$PATCH_LEVEL_FILE was deleted.")
+                STRONGBOX_FORCE_BROKEN_FILE -> loadStrongBoxPolicy()
                 // Any change to an XML file is assumed to be a keybox.
                 // The cache in KeyBoxManager will handle reloading it on its next use.
                 else ->

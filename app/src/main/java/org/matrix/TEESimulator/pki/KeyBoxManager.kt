@@ -1,5 +1,6 @@
 package org.matrix.TEESimulator.pki
 
+import android.os.Build
 import android.security.keystore.KeyProperties
 import java.io.File
 import java.io.StringReader
@@ -38,6 +39,13 @@ object KeyBoxManager {
     // "RSA").
     private val keyStoreCache = ConcurrentHashMap<String, Map<String, KeyBox>>()
 
+    // RKP provisioningInfo (OID 1.3.6.1.4.1.11129.2.1.30) decoded once per keybox file. Null is
+    // remembered separately because ConcurrentHashMap does not accept null values.
+    private val provisioningCache = ConcurrentHashMap<String, KeyboxProvisioning>()
+    private val provisioningMisses = ConcurrentHashMap.newKeySet<String>()
+    private val provisioningLogged = ConcurrentHashMap.newKeySet<String>()
+    private val sharedStrongBoxWarned = ConcurrentHashMap.newKeySet<String>()
+
     /**
      * Retrieves a specific attestation key (KeyPair and Certificate Chain) for a given algorithm
      * from a specified key store file.
@@ -67,6 +75,7 @@ object KeyBoxManager {
             SystemLogger.info(
                 "Using $algorithm keybox $keyStoreFileName; attestation cert serials (hex): $serials"
             )
+            logProvisioningOnce(keyStoreFileName)
         }
         return keyBox
     }
@@ -85,7 +94,98 @@ object KeyBoxManager {
     fun getAnyAttestationKey(keyStoreFileName: String): KeyBox? {
         val keyMap =
             keyStoreCache.getOrPut(keyStoreFileName) { parseKeyStoreFile(keyStoreFileName) }
+        if (keyMap.isNotEmpty()) logProvisioningOnce(keyStoreFileName)
         return keyMap[KeyProperties.KEY_ALGORITHM_EC] ?: keyMap.values.firstOrNull()
+    }
+
+    /**
+     * Returns what the RKP provisioningInfo extension in [keyStoreFileName] says about the device
+     * the keybox was issued to, or null for factory keyboxes / keyboxes without the extension.
+     * Parsed once per file and invalidated together with the key cache.
+     */
+    fun getProvisioning(keyStoreFileName: String): KeyboxProvisioning? {
+        provisioningCache[keyStoreFileName]?.let { return it }
+        if (provisioningMisses.contains(keyStoreFileName)) return null
+        val keyMap =
+            keyStoreCache.getOrPut(keyStoreFileName) { parseKeyStoreFile(keyStoreFileName) }
+        val certificates = keyMap.values.flatMap { it.certificates }
+        if (certificates.isEmpty()) {
+            provisioningMisses.add(keyStoreFileName)
+            return null
+        }
+        val parsed = KeyboxProvisioningParser.parse(certificates)
+        if (parsed != null) provisioningCache[keyStoreFileName] = parsed
+        else provisioningMisses.add(keyStoreFileName)
+        return parsed
+    }
+
+    /** Verified-boot hash stated by the keybox's RKP provisioningInfo, when present. */
+    fun getProvisioningBootHash(keyStoreFileName: String): ByteArray? =
+        getProvisioning(keyStoreFileName)?.verifiedBootHash
+
+    private fun logProvisioningOnce(keyStoreFileName: String) {
+        if (!provisioningLogged.add(keyStoreFileName)) return
+        val provisioning = getProvisioning(keyStoreFileName) ?: return
+        SystemLogger.info("Keybox $keyStoreFileName RKP provisioningInfo: ${provisioning.summary()}")
+        val mismatches = buildList {
+            provisioning.manufacturer?.let {
+                if (!it.equals(Build.MANUFACTURER, ignoreCase = true)) {
+                    add("manufacturer='$it' vs device='${Build.MANUFACTURER}'")
+                }
+            }
+            provisioning.identityBrand?.let {
+                if (!it.equals(Build.BRAND, ignoreCase = true)) {
+                    add("brand='$it' vs device='${Build.BRAND}'")
+                }
+            }
+            provisioning.identityProduct?.let {
+                if (!it.equals(Build.PRODUCT, ignoreCase = true)) {
+                    add("product='$it' vs device='${Build.PRODUCT}'")
+                }
+            }
+            provisioning.identityDevice?.let {
+                if (!it.equals(Build.DEVICE, ignoreCase = true)) {
+                    add("device='$it' vs device='${Build.DEVICE}'")
+                }
+            }
+        }
+        if (mismatches.isNotEmpty()) {
+            SystemLogger.warning(
+                "Keybox $keyStoreFileName was provisioned for a different device identity " +
+                    "(${mismatches.joinToString("; ")}); attesting this device under it leaves a " +
+                    "cross-device tell visible in its RKP certificate"
+            )
+        }
+        provisioning.certificatesIssued30d?.let { count ->
+            if (count >= 10) {
+                SystemLogger.warning(
+                    "Keybox $keyStoreFileName reports $count certificates issued in the last 30 " +
+                        "days (Google abuse signal; shared/public RKP keyboxes are usually rejected)"
+                )
+            }
+        }
+        provisioning.bootVerdict?.let { verdict ->
+            if (!verdict.equals("APPROVED", ignoreCase = true)) {
+                SystemLogger.warning(
+                    "Keybox $keyStoreFileName RKP provisioningInfo records verified-boot verdict " +
+                        "'$verdict' at issuance"
+                )
+            }
+        }
+    }
+
+    /**
+     * Warn once when a StrongBox key is signed by a keybox whose batch certificate names the TEE
+     * level. Hardware provisions the two levels with separate batch keys, so the leaf's issuer
+     * (TEE) and its attestation record (StrongBox) then contradict each other.
+     */
+    fun warnSharedStrongBoxKeybox(keyStoreFileName: String) {
+        if (!sharedStrongBoxWarned.add(keyStoreFileName)) return
+        SystemLogger.warning(
+            "StrongBox key uses shared keybox '$keyStoreFileName' (issuer names TEE, record says " +
+                "StrongBox). Provide keybox_strongbox.xml or enable strongbox_force_broken to " +
+                "avoid this impossible combination."
+        )
     }
 
     /**
@@ -97,6 +197,10 @@ object KeyBoxManager {
      * @param keyStoreFileName The name of the file to remove from the cache (e.g., "keybox.xml").
      */
     fun invalidateCache(keyStoreFileName: String) {
+        provisioningCache.remove(keyStoreFileName)
+        provisioningMisses.remove(keyStoreFileName)
+        provisioningLogged.remove(keyStoreFileName)
+        sharedStrongBoxWarned.remove(keyStoreFileName)
         // ConcurrentHashMap.remove returns the value if it existed, or null if it didn't.
         if (keyStoreCache.remove(keyStoreFileName) != null) {
             SystemLogger.info("Invalidated cache for key store file: $keyStoreFileName")

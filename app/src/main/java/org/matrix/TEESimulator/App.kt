@@ -10,6 +10,7 @@ import java.security.Security
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.matrix.TEESimulator.config.BootStateManager
 import org.matrix.TEESimulator.config.ConfigurationManager
+import org.matrix.TEESimulator.config.RkpOnlyPropertyManager
 import org.matrix.TEESimulator.interception.keystore.AbstractKeystoreInterceptor
 import org.matrix.TEESimulator.interception.keystore.Keystore2Interceptor
 import org.matrix.TEESimulator.interception.keystore.KeystoreInterceptor
@@ -45,6 +46,8 @@ object App {
             // Spoof boot-state props before any hook attaches, so keystore2's
             // cached snapshot reflects the spoofed values.
             BootStateManager.apply()
+            RkpOnlyPropertyManager.apply()
+            RkpOnlyPropertyManager.startWatch()
 
             // Load the package configuration.
             ConfigurationManager.initialize()

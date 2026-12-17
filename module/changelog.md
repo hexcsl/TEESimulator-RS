@@ -1,3 +1,19 @@
+## TEESimulator-RS v6.0.1-373
+
+**English** — Ported the useful attestation hardening from JingMatrix/TEESimulator canary-77 and the `strongbox-keybox` branch:
+
+- **StrongBox level isolation.** Separate StrongBox keybox support (`/data/adb/tricky_store/keybox_strongbox.xml`), one-time warning when StrongBox falls back to the TEE keybox, and a `strongbox_force_broken` marker that presents StrongBox as unavailable to target apps (`HARDWARE_TYPE_UNAVAILABLE`) so they fall back to the TEE instead of receiving an issuer/record contradiction.
+- **StrongBox version ceiling.** Attestation and KeyMint versions now resolve per VINTF HAL instance: StrongBox reads the `strongbox` instance instead of reusing the TEE/default ceiling, and StrongBox refuses the transaction while forced broken.
+- **RKP keybox `provisioningInfo` support.** The engine decodes OID 1.3.6.1.4.1.11129.2.1.30, logs the documented 30-day certificate issuance count, manufacturer, boot verdict, fingerprint and boot hash, warns on mismatches, and uses the keybox's verified-boot hash in the Root of Trust when present.
+- **RKP-only property cleanup.** Deletes `remote_provisioning.tee.rkp_only` and `remote_provisioning.strongbox.rkp_only` while active and re-checks every 30s, so re-asserting vendor props cannot block keybox fallback.
+
+**简体中文** — 移植 JingMatrix/TEESimulator canary-77 与 `strongbox-keybox` 分支中的证明加固：
+
+- **StrongBox 层级隔离。** 支持独立的 StrongBox keybox（`/data/adb/tricky_store/keybox_strongbox.xml`）；StrongBox 回退到 TEE keybox 时输出一次警告；创建 `strongbox_force_broken` 标记可让目标应用看到 StrongBox 不可用（`HARDWARE_TYPE_UNAVAILABLE`）并回退到 TEE，避免签发者与记录安全级别矛盾。
+- **StrongBox 版本上限。** 按 VINTF HAL 实例解析版本：StrongBox 使用 `strongbox` 实例声明的版本，而不是沿用 TEE/default 上限；强制损坏时拒绝 StrongBox 事务。
+- **RKP keybox `provisioningInfo` 支持。** 解码 OID 1.3.6.1.4.1.11129.2.1.30，记录近 30 天签发数量、厂商、启动判定、指纹与 verified boot hash，发现不匹配时警告，并在存在时使用 keybox 声明的 hash 作为 Root of Trust。
+- **RKP-only 属性清理。** 运行时删除 `remote_provisioning.tee.rkp_only` 与 `remote_provisioning.strongbox.rkp_only` 并每 30 秒复查，避免厂商属性重新写入后阻断 keybox 路径。
+
 ## TEESimulator-RS v6.0.1-371
 
 _本次发布无上游更新。_

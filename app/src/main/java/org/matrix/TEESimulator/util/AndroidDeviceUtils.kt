@@ -453,7 +453,7 @@ object AndroidDeviceUtils {
      * @return The appropriate attestation version number.
      */
     fun getAttestVersion(securityLevel: Int): Int {
-        vintfKeyMintVersion?.let { version ->
+        vintfVersionFor(securityLevel)?.let { version ->
             SystemLogger.debug(
                 "attestVersion=${version.attestationVersion} source=vintf securityLevel=$securityLevel"
             )
@@ -485,7 +485,7 @@ object AndroidDeviceUtils {
      * @return The appropriate Keymaster or KeyMint version number.
      */
     fun getKeymasterVersion(securityLevel: Int): Int {
-        vintfKeyMintVersion?.let { version ->
+        vintfVersionFor(securityLevel)?.let { version ->
             SystemLogger.debug(
                 "keymasterVersion=${version.keymasterVersion} source=vintf securityLevel=$securityLevel"
             )
@@ -506,16 +506,25 @@ object AndroidDeviceUtils {
     )
 
     /**
-     * KeyMint version derived from the device's VINTF manifests, or null when none is readable.
-     * Resolved lazily so the manifest scan happens once, off the attestation hot path.
+     * KeyMint/Keymaster versions declared by the device's VINTF manifests, keyed by HAL instance
+     * ("default", "strongbox", ...). Resolved lazily so the manifest scan happens once.
+     *
+     * TEE and StrongBox are separate HAL services with their own declared versions: a device may
+     * declare KeyMint 4 for "default" and 3 for "strongbox" (or higher/lower). Reporting a
+     * StrongBox attestation version above the StrongBox instance ceiling is one thing
+     * check_attestation_version rejects. The previous single max across "default" only served every
+     * level the TEE's version; now each level reads its own declared instance.
      */
-    private val vintfKeyMintVersion: VintfKeyMintVersion? by lazy {
-        readVintfKeyMintVersion().also { version ->
-            if (version != null) {
-                SystemLogger.info(
-                    "Using KeyMint version from VINTF: attestation=${version.attestationVersion}, " +
-                        "keymaster=${version.keymasterVersion}, source=${version.sourcePath}"
-                )
+    private val vintfKeyMintVersions: Map<String, VintfKeyMintVersion> by lazy {
+        readVintfKeyMintVersions().also { versions ->
+            if (versions.isNotEmpty()) {
+                versions.forEach { (instance, version) ->
+                    SystemLogger.info(
+                        "Using KeyMint version from VINTF ($instance): " +
+                            "attestation=${version.attestationVersion}, " +
+                            "keymaster=${version.keymasterVersion}, source=${version.sourcePath}"
+                    )
+                }
             } else {
                 SystemLogger.debug(
                     "No usable KeyMint VINTF declaration found; using attestation fallback"
@@ -524,7 +533,18 @@ object AndroidDeviceUtils {
         }
     }
 
-    private fun readVintfKeyMintVersion(): VintfKeyMintVersion? {
+    /** VINTF-derived version for [securityLevel], preferring that level's own HAL instance. */
+    private fun vintfVersionFor(securityLevel: Int): VintfKeyMintVersion? {
+        val versions = vintfKeyMintVersions
+        if (versions.isEmpty()) return null
+        if (securityLevel == 2) {
+            versions[STRONGBOX_INSTANCE]?.let { return it }
+            // No strongbox instance declared: preserve the legacy default-derived behavior.
+        }
+        return versions[DEFAULT_INSTANCE] ?: versions.values.maxByOrNull { it.attestationVersion }
+    }
+
+    private fun readVintfKeyMintVersions(): Map<String, VintfKeyMintVersion> {
         val files = linkedMapOf<String, File>()
 
         VINTF_MANIFEST_DIRS.forEach { path ->
@@ -550,8 +570,8 @@ object AndroidDeviceUtils {
             }
         }
 
-        return files.values
-            .flatMap { file ->
+        val all =
+            files.values.flatMap { file ->
                 runCatching { parseKeyMintVersions(file) }
                     .getOrElse { throwable ->
                         SystemLogger.debug(
@@ -560,10 +580,14 @@ object AndroidDeviceUtils {
                         emptyList()
                     }
             }
-            .maxByOrNull { it.attestationVersion }
+        return all
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, versions) -> versions.maxByOrNull { it.attestationVersion }!! }
     }
 
-    private fun parseKeyMintVersions(file: File): List<VintfKeyMintVersion> {
+    private fun parseKeyMintVersions(
+        file: File
+    ): List<Pair<String, VintfKeyMintVersion>> {
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
         val root = document.documentElement ?: return emptyList()
 
@@ -579,41 +603,51 @@ object AndroidDeviceUtils {
                 }
 
             when (halName) {
-                KEYMINT_HAL_NAME ->
-                    if (hasDefaultInstance(fqnames, interfaces, KEYMINT_INTERFACE_NAME)) {
-                        versions.mapNotNull { version ->
-                            version
-                                .toIntOrNull()
-                                ?.takeIf { it > 0 }
-                                ?.let { aidlVersion ->
-                                    val attestationVersion = aidlVersion * 100
-                                    VintfKeyMintVersion(
-                                        attestationVersion = attestationVersion,
-                                        keymasterVersion = attestationVersion,
-                                        sourcePath = file.absolutePath,
-                                    )
-                                }
-                        }
-                    } else {
+                KEYMINT_HAL_NAME -> {
+                    val instances =
+                        instancesFor(fqnames, interfaces, KEYMINT_INTERFACE_NAME)
+                    if (instances.isEmpty()) {
                         emptyList()
-                    }
-                KEYMASTER_HAL_NAME ->
-                    if (hasDefaultInstance(fqnames, interfaces, KEYMASTER_INTERFACE_NAME)) {
-                        (versions.flatMap(::expandHidlVersions) +
-                                fqnames.mapNotNull(::versionFromFqname))
-                            .distinct()
-                            .mapNotNull { version ->
-                                expectedLegacyVersions(version)?.let { expected ->
-                                    VintfKeyMintVersion(
-                                        attestationVersion = expected.second,
-                                        keymasterVersion = expected.first,
-                                        sourcePath = file.absolutePath,
-                                    )
-                                }
+                    } else {
+                        val parsed =
+                            versions.mapNotNull { version ->
+                                version
+                                    .toIntOrNull()
+                                    ?.takeIf { it > 0 }
+                                    ?.let { aidlVersion ->
+                                        val attestationVersion = aidlVersion * 100
+                                        VintfKeyMintVersion(
+                                            attestationVersion = attestationVersion,
+                                            keymasterVersion = attestationVersion,
+                                            sourcePath = file.absolutePath,
+                                        )
+                                    }
                             }
-                    } else {
-                        emptyList()
+                        parsed.flatMap { version -> instances.map { it to version } }
                     }
+                }
+                KEYMASTER_HAL_NAME -> {
+                    val instances =
+                        instancesFor(fqnames, interfaces, KEYMASTER_INTERFACE_NAME)
+                    if (instances.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val parsed =
+                            (versions.flatMap(::expandHidlVersions) +
+                                    fqnames.mapNotNull(::versionFromFqname))
+                                .distinct()
+                                .mapNotNull { version ->
+                                    expectedLegacyVersions(version)?.let { expected ->
+                                        VintfKeyMintVersion(
+                                            attestationVersion = expected.second,
+                                            keymasterVersion = expected.first,
+                                            sourcePath = file.absolutePath,
+                                        )
+                                    }
+                                }
+                        parsed.flatMap { version -> instances.map { it to version } }
+                    }
+                }
                 else -> emptyList()
             }
         }
@@ -634,15 +668,23 @@ object AndroidDeviceUtils {
             .map { it.textContent.trim() }
             .filter { it.isNotEmpty() }
 
-    private fun hasDefaultInstance(
+    private fun instancesFor(
         fqnames: List<String>,
         interfaces: Map<String, Set<String>>,
         interfaceName: String,
-    ): Boolean =
-        fqnames.any { fqname ->
-            fqname.substringAfter("::", fqname).substringBefore("/") == interfaceName &&
-                fqname.substringAfter("/", "") == DEFAULT_INSTANCE
-        } || interfaces[interfaceName]?.contains(DEFAULT_INSTANCE) == true
+    ): Set<String> {
+        val result = linkedSetOf<String>()
+        fqnames.forEach { fqname ->
+            val afterVersion = fqname.substringAfter("::", fqname)
+            val declaredInterface = afterVersion.substringBefore("/")
+            val instance = afterVersion.substringAfter("/", "")
+            if (declaredInterface == interfaceName && instance.isNotEmpty()) {
+                result.add(instance)
+            }
+        }
+        interfaces[interfaceName]?.let { result.addAll(it) }
+        return result
+    }
 
     private fun versionFromFqname(fqname: String): String? =
         FQNAME_VERSION_REGEX.find(fqname)?.groupValues?.getOrNull(1)
@@ -684,6 +726,7 @@ object AndroidDeviceUtils {
     private const val KEYMINT_INTERFACE_NAME = "IKeyMintDevice"
     private const val KEYMASTER_INTERFACE_NAME = "IKeymasterDevice"
     private const val DEFAULT_INSTANCE = "default"
+    private const val STRONGBOX_INSTANCE = "strongbox"
     private val FQNAME_VERSION_REGEX = Regex("^@([0-9]+(?:\\.[0-9]+)?)::")
     private val HIDL_VERSION_RANGE_REGEX = Regex("^([0-9]+)\\.([0-9]+)-([0-9]+)$")
 

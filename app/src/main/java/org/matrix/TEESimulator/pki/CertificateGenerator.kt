@@ -2,6 +2,7 @@ package org.matrix.TEESimulator.pki
 
 import android.hardware.security.keymint.Algorithm
 import android.hardware.security.keymint.KeyPurpose
+import android.hardware.security.keymint.SecurityLevel
 import android.os.Build
 import android.util.Pair
 import java.math.BigInteger
@@ -105,7 +106,7 @@ object CertificateGenerator {
                 return listOf(buildSelfSignedCertificate(subjectKeyPair, params))
             }
 
-            val keybox = getKeyboxForAlgorithm(uid, params.algorithm)
+            val keybox = getKeyboxForAlgorithm(uid, params.algorithm, securityLevel)
 
             val wantsAttestKey =
                 attestKeyAlias != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -180,8 +181,18 @@ object CertificateGenerator {
     fun getIssuerFromKeybox(keybox: KeyBox) =
         X509CertificateHolder(keybox.certificates[0].encoded).subject
 
-    private fun getKeyboxForAlgorithm(uid: Int, algorithm: Int): KeyBox {
-        val keyboxFile = ConfigurationManager.getKeyboxFileForUid(uid)
+    private fun getKeyboxForAlgorithm(
+        uid: Int,
+        algorithm: Int,
+        securityLevel: Int = SecurityLevel.TRUSTED_ENVIRONMENT,
+    ): KeyBox {
+        val keyboxFile = ConfigurationManager.getKeyboxFileForUid(uid, securityLevel)
+        if (
+            securityLevel == SecurityLevel.STRONGBOX &&
+                keyboxFile != ConfigurationManager.STRONGBOX_KEYBOX_FILE
+        ) {
+            KeyBoxManager.warnSharedStrongBoxKeybox(keyboxFile)
+        }
         val algorithmName =
             when (algorithm) {
                 Algorithm.EC -> "EC"
