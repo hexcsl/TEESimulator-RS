@@ -1,5 +1,17 @@
 # AlwaysStrong changelog
 
+## v1.0.12
+
+**Engine v6.0.1-375 + installer/Play-stack hardening and optional status notifications.**
+
+- **Bundled engine bumped to TEESimulator-RS v6.0.1-375.** Selective port of Evokerr/AlwaysStrong's engine patch: PKCS#8 keybox keys (public key taken from the entry's attestation certificate) and no caching of empty keybox parses; crypto audit for AES-GCM tag/nonce, HMAC MAC length, RSA block-mode normalization to ECB, explicit digest/MGF errors instead of SHA-256 fallbacks, and `AEADBadTagException` mapped to `VERIFICATION_FAILED`; `RSA_OAEP_MGF_DIGEST` emitted in generateKey authorizations with SHA-1 default when omitted; `clearNamespaceKeys` also drops cached TEE responses/patched chains and `generateKey` drops the old cache only after the replacement exists; guarded `USAGE_COUNT_LIMIT`; serialized persistence with `0600` key files and fsync before atomic rename; APEX VINTF fragments, AIDL KeyMint HAL without `<version>` treated as v1, SDK 37 (Android 17 / KeyMint 5.0) version mappings, unknown EC curve tolerance.
+- **`as_killpi` Play-stack recycling.** Replaces bare `killall`/`am force-stop`: Play Store gets `am force-stop` (clears `:background`/`:quick_launch` children), GMS gets `am kill` (reaches the isolated DroidGuard sandbox without force-stop's dependency cascade that kills the root manager app), and `killall -9` remains as a fallback for ROMs where the `am` binder call fails. Used by Action, hourly keybox refresh, fingerprint import, spoof re-apply and uninstall.
+- **Installer resilience.** `install_file` unlinks before unzip (avoids `ETXTBSY` when overwriting a running binary on in-place upgrade), `mkdirp` creates directories component-by-component (works around busybox `mkdir -p /` failure in broken KernelSU-Next sandboxes), and helper extraction failures for `aswatcher`/`asfetch` warn instead of aborting the whole install. Imported fingerprints persist as `custom.pif.prop` and are restored automatically after a module reinstall.
+- **Opt-in status notifications.** New WebUI toggle Advanced → "Status notification" (`status_notify`, default off). Turning it on posts one notification immediately via the new `status_fetch.sh notify` mode; hourly checks post only when the status changes (manual Action posts each check). Notifications run as shell uid 2000 and reuse one self-replacing tag, and work even when the description status prefix is off.
+- **Detector target apps.** Known attestation/root detector packages are included in `target.txt` whenever installed, regardless of Auto targeting; they default to generate mode (`!`) except Duck Detector, which stays auto. Explicit per-app modes still win.
+- **Faster fingerprint import.** Config/state updates batch through `as_set_multi`/`st_set_multi` and "OK" is reported before recycling Play Integrity.
+- `build.sh` pins `hexcsl/TEESimulator-RS` release `v6.0.1-375` (`TEESimulator-RS-v6.0.1-375-Release-NoEnhanced.zip`).
+
 ## v1.0.11
 
 **WebUI: StrongBox switch and keybox diagnostics.** The new engine features are now visible and controllable from the module WebUI, not only logcat/shell:

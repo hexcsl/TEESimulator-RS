@@ -23,7 +23,35 @@ esac
 VERSION=$(grep_prop version "${TMPDIR}/module.prop")
 # read the name from module.prop so the -inject build shows "[inject]" here too
 NAME=$(grep_prop name "${TMPDIR}/module.prop")
-install_file() { unzip -qqjo "$ZIPFILE" "$1" -d "$2" || abort "extract failed: $1"; }
+# rm -f first: busybox unzip opens an existing target with O_TRUNC, and that fails
+# with ETXTBSY ("Text file busy") when the file is a binary still running from an
+# in-place upgrade. Unlinking a running binary is allowed (the process keeps its
+# old inode), so the fresh copy then lands as a new file.
+install_file() {
+  rm -f "$2/${1##*/}" 2>/dev/null
+  unzip -qqjo "$ZIPFILE" "$1" -d "$2" || abort "extract failed: $1"
+}
+
+# busybox "mkdir -p /abs/path" walks the path from the root and issues mkdir("/")
+# as its first step. On a healthy system that returns EEXIST and is ignored; inside
+# a broken KernelSU-Next install sandbox (no /dev/tmp, chcon on /dev/tmp failing)
+# the very same call returns EINVAL, which busybox treats as fatal -- so mkdir -p
+# aborts and the directory is never created. That is the "mkdir: can't create
+# directory '/': Invalid argument" + missing bin/<abi> install failure. Create each
+# component with a plain mkdir instead: a single mkdir() on the full path that never
+# touches "/", skipping levels that already exist. Returns ok only if the dir ends
+# up present.
+mkdirp() {
+  case "$1" in /*) _acc="" ;; *) _acc="." ;; esac
+  oIFS="$IFS"; IFS=/
+  for _seg in $1; do
+    [ -n "$_seg" ] || continue
+    _acc="$_acc/$_seg"
+    [ -d "$_acc" ] || mkdir "$_acc" 2>/dev/null
+  done
+  IFS="$oIFS"
+  [ -d "$1" ]
+}
 
 ui_print "${NAME:-AlwaysStrong} $VERSION"
 ui_print "AlwaysStrong by @evokerr  -  engine: MashiroSann/TEESimulator-RS"
@@ -153,7 +181,7 @@ if [ "$ENGINE" = "none" ]; then
   ui_print "PIF-less build — hardware attestation + keybox only"
   ui_print "no Play Integrity fingerprint spoof in this build"
 else
-mkdir -p "$MODPATH/zygisk"
+mkdirp "$MODPATH/zygisk"
 ZN=0
 for z in arm64-v8a armeabi-v7a x86 x86_64; do
   if unzip -l "$ZIPFILE" 2>/dev/null | grep -q "zygisk/$z.so"; then
@@ -186,25 +214,40 @@ fi
 fi
 
 # --- aswatcher native binary (inotify target.txt + Xposed exclude + conflict)
-mkdir -p "$MODPATH/bin/$ABI_DIR"
-if unzip -l "$ZIPFILE" 2>/dev/null | grep -q "bin/$ABI_DIR/aswatcher"; then
-  install_file "bin/$ABI_DIR/aswatcher" "$MODPATH/bin/$ABI_DIR"
-  chmod 755 "$MODPATH/bin/$ABI_DIR/aswatcher"
+# aswatcher and asfetch are HELPERS, not the attestation core: the live target.txt
+# watcher and the TLS keybox-fetch fallback. service.sh rebuilds target.txt on every
+# boot and [Action] rebuilds it too, so a missing watcher only costs live reactivity.
+# When the bin dir can't be made (a broken KSU-Next sandbox where even a plain mkdir
+# fails) or the extract fails, warn and go on instead of aborting the whole install —
+# the TEE engine above is already in place and the module boots.
+if mkdirp "$MODPATH/bin/$ABI_DIR" \
+   && unzip -l "$ZIPFILE" 2>/dev/null | grep -q "bin/$ABI_DIR/aswatcher"; then
+  rm -f "$MODPATH/bin/$ABI_DIR/aswatcher" 2>/dev/null
+  if unzip -qqjo "$ZIPFILE" "bin/$ABI_DIR/aswatcher" -d "$MODPATH/bin/$ABI_DIR"; then
+    chmod 755 "$MODPATH/bin/$ABI_DIR/aswatcher"
+  else
+    ui_print "⚠️ aswatcher extract failed — live target watcher off (core unaffected)"
+  fi
 else
   ui_print "warning: no aswatcher binary for $ABI_DIR"
 fi
 
 # --- asfetch native HTTPS fetcher (arm devices only; TLS fallback for CDNs)
-if unzip -l "$ZIPFILE" 2>/dev/null | grep -q "bin/$ABI_DIR/asfetch"; then
-  install_file "bin/$ABI_DIR/asfetch" "$MODPATH/bin/$ABI_DIR"
-  chmod 755 "$MODPATH/bin/$ABI_DIR/asfetch"
+if [ -d "$MODPATH/bin/$ABI_DIR" ] \
+   && unzip -l "$ZIPFILE" 2>/dev/null | grep -q "bin/$ABI_DIR/asfetch"; then
+  rm -f "$MODPATH/bin/$ABI_DIR/asfetch" 2>/dev/null
+  if unzip -qqjo "$ZIPFILE" "bin/$ABI_DIR/asfetch" -d "$MODPATH/bin/$ABI_DIR"; then
+    chmod 755 "$MODPATH/bin/$ABI_DIR/asfetch"
+  else
+    ui_print "⚠️ asfetch extract failed — HTTPS fetch fallback off (core unaffected)"
+  fi
 fi
 
 chmod 755 "$MODPATH/daemon" "$MODPATH/supervisor" "$MODPATH/inject" \
           "$MODPATH"/*.sh 2>/dev/null
 
 # --- WebUI (KSU / APatch / MMRL)
-mkdir -p "$MODPATH/webroot"
+mkdirp "$MODPATH/webroot"
 if unzip -l "$ZIPFILE" 2>/dev/null | grep -q "webroot/index.html"; then
   install_file "webroot/index.html" "$MODPATH/webroot"
   if unzip -l "$ZIPFILE" 2>/dev/null | grep -q "webroot/main.js"; then
@@ -219,7 +262,7 @@ else
 fi
 
 # --- /data/adb/tricky_store config ----------------------------------------
-mkdir -p "$CONFIG_DIR"
+mkdirp "$CONFIG_DIR"
 
 # Everything of OURS (settings, state, logs) goes under one directory there;
 # import it now so an upgrade from the old one-file-per-toggle layout keeps
@@ -227,6 +270,22 @@ mkdir -p "$CONFIG_DIR"
 if [ -f "$MODPATH/as_store.sh" ]; then
   MODPATH="$MODPATH" sh "$MODPATH/as_store.sh" migrate 2>/dev/null
   ui_print "settings: $CONFIG_DIR/alwaysstrong/"
+fi
+
+# Restore an imported / beta fingerprint that this reinstall just wiped. On Fork
+# and inject-s the active pif lives in the module dir, which was re-extracted
+# empty; import_pif.sh keeps a persistent source copy at
+# $CONFIG_DIR/custom.pif.prop. If the user had a custom pif (custom_pif=1) and
+# that copy is present, re-install it into the fresh module dir now — otherwise
+# the update strands the device with custom_pif=1 and no spoof identity, and
+# STRONG silently drops to whatever Fork's own boot autopif fetches. No-op on
+# Lite (ENGINE=none already keeps its pif under CONFIG_DIR) and when the user
+# was on the automatic fingerprint. engine.sh is sourced above.
+if [ "${ENGINE:-none}" != "none" ] && [ -s "$CONFIG_DIR/custom.pif.prop" ] && \
+   grep -q '^custom_pif=1' "$CONFIG_DIR/alwaysstrong/config" 2>/dev/null; then
+  if engine_install_pif "$CONFIG_DIR/custom.pif.prop" 2>/dev/null; then
+    ui_print "imported fingerprint restored"
+  fi
 fi
 if [ -f "$CONFIG_DIR/keybox.xml" ]; then
   ui_print "keybox kept ($(wc -c < "$CONFIG_DIR/keybox.xml") bytes)"

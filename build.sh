@@ -71,8 +71,8 @@ set -euo pipefail
 # Integrity engine is pinned in its own module-variants/<line>/build.conf.
 # Bump with: scripts/update-upstream.sh --apply
 TEE_REPO_DEFAULT="hexcsl/TEESimulator-RS"
-TEE_TAG_DEFAULT="v6.0.1-373"
-TEE_ASSET_DEFAULT="TEESimulator-RS-v6.0.1-373-Release-NoEnhanced.zip"
+TEE_TAG_DEFAULT="v6.0.1-375"
+TEE_ASSET_DEFAULT="TEESimulator-RS-v6.0.1-375-Release-NoEnhanced.zip"
 
 # TrickyStoreOSS (beakthoven) — the open-source TrickyStore keystore engine
 # (plain classes.dex + libinject.so, no obfuscated blobs). Only used when

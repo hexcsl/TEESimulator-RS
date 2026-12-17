@@ -450,8 +450,13 @@ fi
             [ -n "$kbout" ] && echo "$kbout" | log -t "AlwaysStrong-hourly"
             if [ "$kbrc" = "0" ]; then
                 log -t "AlwaysStrong-hourly" "keybox updated, restarting PI"
-                killall -9 com.google.android.gms.unstable 2>/dev/null
-                killall -9 com.android.vending 2>/dev/null
+                if command -v as_killpi >/dev/null 2>&1; then
+                    as_killpi
+                else
+                    am force-stop com.android.vending >/dev/null 2>&1
+                    am kill com.google.android.gms >/dev/null 2>&1
+                    killall -9 com.google.android.gms.unstable com.android.vending com.android.vending:background com.android.vending:quick_launch >/dev/null 2>&1
+                fi
             fi
         fi
         # Status — independent of toggles; cheap GET, idempotent module.prop write

@@ -48,6 +48,27 @@ com.google.android.apps.walletnfcrel
 com.google.android.apps.nbu.paisa.user
 "
 
+# Known Play Integrity / root / attestation detector apps, included whenever
+# installed even with Auto targeting off. A name that is not installed is simply
+# skipped. They default to generate mode ("!") like the Google trio (they probe
+# the keybox chain directly), except the ones in DETECTORS_AUTO, which default to
+# auto (no suffix): Duck Detector flags the generated chain. Keep in sync with
+# main.js DETECTORS.
+DETECTORS_LIST="
+com.eltavine.duckdetector
+gr.nikolasspyr.integritycheck
+com.henrikherzig.playintegritychecker
+rikka.safetynetchecker
+icu.nullptr.nativetest
+io.github.vvb2060.keyattestation
+com.anu.developers3k.rootchecker
+com.joeykrim.rootcheck
+com.scottyab.rootbeer.sample
+"
+DETECTORS_AUTO="
+com.eltavine.duckdetector
+"
+
 # Forced live -- always !, never downgrade.
 FORCED_LIST="
 com.android.vending
@@ -75,6 +96,9 @@ build_default() {
         for p in $OEM_LIST; do is_installed "$p" && echo "$p"; done
     fi
     for p in $FORCED_LIST; do is_installed "$p" && echo "$p"; done
+    # Detector apps: include if installed, regardless of Auto targeting, so they
+    # are always spoofed (and get the "!" gen suffix via the forced-gen set below).
+    for p in $DETECTORS_LIST; do is_installed "$p" && echo "$p"; done
     # user-added custom packages (WebUI "Add custom package", stored in
     # alwaysstrong/packages). These are often system / pre-installed apps that
     # `pm list -3` never reports, so without reading this file a manually added
@@ -107,7 +131,14 @@ DEF=$(build_default | sort -u)
 #   (no line)             -> ticked, default keybox, auto; forced trio -> gen.
 MAP="$AS_APPS"
 [ -f "$MAP" ] || MAP=""
-FORCED="com.android.vending com.google.android.gms com.google.android.gsf"
+# The forced-generate set: the Google trio plus the detector apps (minus
+# DETECTORS_AUTO), so both awk passes below give them the "!" (generate) suffix
+# by default. An explicit apps.map mode always wins over this default.
+_gen_det=""
+for p in $DETECTORS_LIST; do
+    case " $(echo $DETECTORS_AUTO) " in *" $p "*) ;; *) _gen_det="$_gen_det $p" ;; esac
+done
+FORCED="com.android.vending com.google.android.gms com.google.android.gsf$_gen_det"
 
 {
     # --- default-keybox section (kb == "-"): plain list + per-app ! suffix ---
