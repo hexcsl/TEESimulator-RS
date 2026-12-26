@@ -1,5 +1,14 @@
 # AlwaysStrong changelog
 
+## v1.0.14
+
+**Expanded keybox info in the WebUI: certificate validity, recipient/issuer, algorithms and attestation details.**
+
+- **Certificate details.** The "Сведения о keybox" card now lists every certificate chain from `keybox.xml` and `keybox_strongbox.xml` (grouped by key algorithm, duplicate shared certificates shown once): who it was issued to (Subject) and by whom (Issuer), serial number, validity dates with remaining days (or expired / not yet valid), signature algorithm, public key type and size/curve, and the CA flag.
+- **Attestation details.** If a certificate carries the Android KeyDescription extension (`1.3.6.1.4.1.11129.2.1.17`), the card shows its attestation security level (Software/TEE/StrongBox), KeyMint/Keymaster version and attestation version. Certificates carrying RKP `provisioningInfo` are marked.
+- **Validity warnings.** Expired certificates, certificates expiring within 30 days, and not-yet-valid certificates produce warnings in the same card and count in the warning badge.
+- `keybox_diag.sh` now emits `KEY <file> <algorithm>` lines and tags each `CERT` with its key algorithm; private keys are still never read/printed. Decoding is local in the WebUI.
+
 ## v1.0.13
 
 **Fix: Keybox diagnostics now load reliably and show the provisioning data directly from the keybox.**

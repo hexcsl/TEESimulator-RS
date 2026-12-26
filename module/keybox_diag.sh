@@ -3,7 +3,8 @@
 #
 # Emits a small line protocol on stdout:
 #   FILE <name> <bytes>          keybox.xml / keybox_strongbox.xml presence + size
-#   CERT <name> <base64>         one DER certificate from that keybox (PEM framing
+#   KEY <name> <algorithm>       a <Key> entry in that keybox (ecdsa / rsa / ...)
+#   CERT <name> <algorithm> <base64>  one DER certificate from that key (PEM framing
 #                                and whitespace removed). The private key is NEVER
 #                                read or printed: the parser only extracts the
 #                                <Certificate> elements so the WebUI can decode the
@@ -28,10 +29,21 @@ emit_file() {
     # <Certificate ...>...</Certificate> block. Handles pretty-printed and compact
     # keybox.xml layouts without ever touching <PrivateKey>.
     tr '<>' '\n\n' < "$_f" 2>/dev/null | awk -v n="$_n" '
+        BEGIN { alg = "?" }
+        /^Key[ \t]/ {
+            alg = "?"
+            if ($0 ~ /^Key[ \t]+algorithm="/) {
+                alg = $0
+                sub(/^Key[ \t]+algorithm="/, "", alg)
+                sub(/".*$/, "", alg)
+            }
+            print "KEY " n " " alg
+            next
+        }
         /^Certificate([ \t]|$)/ { in_c = 1; b = ""; next }
         /^\/Certificate$/ {
             if (in_c) {
-                if (b != "") print "CERT " n " " b
+                if (b != "") print "CERT " n " " alg " " b
                 in_c = 0; b = ""
             }
             next
